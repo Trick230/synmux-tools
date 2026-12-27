@@ -138,5 +138,12 @@ class Tests(unittest.TestCase):
             update.api, update.run, update.make, update.withdrawn = keep
 
 
+def setUpModule():
+    # the tests run in the daily run too: they say themselves which kind of run they are about
+    event = unittest.mock.patch.dict(update.os.environ, GITHUB_EVENT_NAME="push")
+    event.start()
+    unittest.addModuleCleanup(event.stop)
+
+
 if __name__ == "__main__":
     unittest.main()
