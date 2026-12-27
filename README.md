@@ -1,7 +1,7 @@
 # synmux-tools
 
 Linux builds (x64) of command-line tools that their projects publish only for Windows, or only for the newest
-systems. [Synmux](https://github.com/Trick230/Synmux) can install them, and anyone can download them from
+systems, and opusenc for Windows too, which its project does not publish. [Synmux](https://github.com/Trick230/Synmux) can install them, and anyone can download them from
 [Releases](../../releases).
 
 | Tool | Source | Needs |
@@ -10,14 +10,15 @@ systems. [Synmux](https://github.com/Trick230/Synmux) can install them, and anyo
 | x265 (8, 10 and 12 bits) | [Patman86/x265-Mod-by-Patman](https://github.com/Patman86/x265-Mod-by-Patman) | any x64 Linux |
 | SVT-AV1 (`SvtAv1EncApp`) | [5fish/SVT-AV1](https://github.com/5fish/SVT-AV1) | any x64 Linux, a processor with AVX2 |
 | opusenc | [xiph/opus](https://github.com/xiph/opus), with [xiph/opus-tools](https://github.com/xiph/opus-tools) | any x64 Linux |
+| opusenc for Windows (`winopusenc`) | the same | x64 Windows 10 or newer |
 | AviSynth+ (`libavisynth.so`) | [AviSynth/AviSynthPlus](https://github.com/AviSynth/AviSynthPlus) | glibc 2.35 (Ubuntu 22.04) or newer |
 
 ## How it works
 
 Every day `update.py` looks at the releases of these projects. For a new one it:
 
-1. builds the code of that release, never of a branch, with the recipe in `recipes/`, inside a container;
-2. tests the result on Ubuntu 22.04: its version, and real encodes compared with their source (for AviSynth+, scripts opened by FFmpeg);
+1. builds the code of that release, never of a branch, with the recipe in `recipes/`, inside a container (`winopusenc`: on Windows, with Visual Studio's clang);
+2. tests the result on Ubuntu 22.04 (`winopusenc`: on Windows): its version, and real encodes compared with their source (for AviSynth+, scripts opened by FFmpeg);
 3. publishes it only if every test passes, with its SHA-256 and the source used.
 
 When a new series of a tool fails and nothing is published yet, the last release of the series before is built instead.

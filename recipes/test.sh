@@ -1,8 +1,9 @@
 #!/bin/bash
-# Runs in an older system than the builds': test.sh TOOL VERSION, with the build in /out and ffmpeg in /ffmpeg.
+# Runs in an older system than the builds': test.sh TOOL VERSION, with the build in /out and ffmpeg in /ffmpeg. On Windows
+# $OUT and $FFMPEG say where they are.
 set -euo pipefail
-tool=$1 version=$2 ff=/ffmpeg/ffmpeg
-cd /tmp
+tool=$1 version=$2 out=${OUT:-/out} ff=${FFMPEG:-/ffmpeg/ffmpeg}
+cd "$(mktemp -d)"
 fail() { echo "TEST FAILED: $*" >&2; exit 1; }
 says() { # text, version: the version whole, not the start of a longer one
     grep -qE "(^|[^0-9.+])v?${2//[.+]/[.+]}($|[^0-9.+]|[.+]($|[^0-9]))" <<< "$1" || fail "it does not say version $2: $1"
@@ -50,12 +51,14 @@ svtav1)
         close $preset.ivf
     done
     knows /out/SvtAv1EncApp --help --dolby-vision-rpu --hdr10plus-json ;;
-opusenc)
-    says "$(/out/opusenc --version 2>&1)" "$version"
+opusenc | winopusenc)
+    says "$("$out/opusenc" --version 2>&1)" "$version"
     "$ff" -v error -nostdin -y -f lavfi -i "sine=440:duration=2:sample_rate=48000,volume=4" -ac 2 -c:a pcm_f32le in.wav
     "$ff" -v error -nostdin -y -i in.wav in.flac
     for from in wav flac; do
-        /out/opusenc --bitrate 128 - $from.opus < in.$from 2> log.txt || fail "$(tail -3 log.txt)"
+        # a name that no code page of Windows holds whole
+        "$out/opusenc" --bitrate 128 - "é日本 $from.opus" < in.$from 2> log.txt || fail "$(tail -3 log.txt)"
+        mv "é日本 $from.opus" $from.opus
         # what is left after taking the source away
         "$ff" -nostdin -hide_banner -i $from.opus -i in.wav -lavfi '[1:a]aeval=-val(0)|-val(1)[n];[0:a][n]amix=normalize=0,volumedetect' -f null - 2> log.txt \
             || fail "it cannot be decoded: $(tail -3 log.txt)"
@@ -64,7 +67,9 @@ opusenc)
         echo "$from: $samples samples, $db dB from the source"
         [ "$samples" = 192000 ] || fail "$samples samples of 192000"
         awk "BEGIN { exit !($db < -40) }" || fail "$db dB"
-    done ;;
+    done
+    # Microsoft's runtime must be inside it
+    if [ $tool = winopusenc ] && grep -qaiE '(vcruntime|msvcp|api-ms-win-crt)[-0-9a-z_]*\.dll' "$out/opusenc.exe"; then fail "it needs Microsoft's runtime"; fi ;;
 avisynth)
     export LD_LIBRARY_PATH=/out
     printf 'ColorBars(320, 240, pixel_type="YV12")\nTrim(0, 29)\nFlipHorizontal()\nFlipHorizontal()\nBilinearResize(640, 360)\n' > good.avs

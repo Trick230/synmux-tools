@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The decisions of update.py, without network."""
+import shutil
+import time
 import unittest
 import unittest.mock
 import update
@@ -13,6 +15,19 @@ def release(tag, **more):
 
 
 class Tests(unittest.TestCase):
+    def test_a_program_that_hangs_is_stopped(self):
+        began = time.time()
+        bash = shutil.which("bash")
+        # what it started outlives it
+        with self.assertRaisesRegex(RuntimeError, "begun.*stopped after 2 s"):
+            update.logged("x", bash, "-c", "echo begun; sleep 20 | cat; echo end", timeout=2)
+        self.assertLess(time.time() - began, 15)
+        update.logged("x", bash, "-c", "echo fine", timeout=20)
+
+    def test_the_two_opusenc_are_apart(self):
+        here = [release("opusenc-1.6.1"), release("winopusenc-1.5.2")]
+        self.assertEqual([[v for v, _ in ours(t, here)] for t in ("opusenc", "winopusenc")], [["1.6.1"], ["1.5.2"]])
+
     def test_the_greatest_version_wins(self):
         got = newest("x265", [release("4.2+68+68"), release("4.10"), release("4.3+22+73"), release("5.0", prerelease=True), release("6.0", draft=True)])
         self.assertEqual(got, ("4.10", "4.10"))

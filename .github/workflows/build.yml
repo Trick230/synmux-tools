@@ -25,3 +25,21 @@ jobs:
           cd tools
           python3 tests.py
           python3 update.py
+  windows:
+    # after the other: both save their state in the same file
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: 1
+    steps:
+      - shell: bash
+        run: |
+          git config --global core.autocrlf false
+          gh auth setup-git
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" tools
+          cd tools
+          python tests.py
+          python update.py
