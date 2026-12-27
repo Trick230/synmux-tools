@@ -6,6 +6,7 @@ systems. [Synmux](https://github.com/Trick230/Synmux) can install them, and anyo
 
 | Tool | Source | Needs |
 |---|---|---|
+| x264 (8 and 10 bits) | [Patman86/x264-Mod-by-Patman](https://github.com/Patman86/x264-Mod-by-Patman) | any x64 Linux |
 | x265 (8, 10 and 12 bits) | [Patman86/x265-Mod-by-Patman](https://github.com/Patman86/x265-Mod-by-Patman) | any x64 Linux |
 | SVT-AV1 (`SvtAv1EncApp`) | [5fish/SVT-AV1](https://github.com/5fish/SVT-AV1) | any x64 Linux, a processor with AVX2 |
 | AviSynth+ (`libavisynth.so`) | [AviSynth/AviSynthPlus](https://github.com/AviSynth/AviSynthPlus) | glibc 2.35 (Ubuntu 22.04) or newer |

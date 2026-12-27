@@ -10,6 +10,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 STATE = HERE / "state.json"
 TOOLS = {
     # `every`: days between two builds, for projects that release almost daily
+    "x264": dict(repo="Patman86/x264-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x264"]),
     "x265": dict(repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x265"]),
     "svtav1": dict(repo="5fish/SVT-AV1", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=7, files=["SvtAv1EncApp"]),
     # a library uses the system's C++ runtime, so it is built on the oldest one
@@ -96,7 +97,7 @@ def withdrawn(tool, version, published):
     for v, _ in published:
         if number(v) <= number(version):
             break
-        tag = ("" if tool == "x265" else "v") + v
+        tag = ("" if tool in ("x264", "x265") else "v") + v
         done = subprocess.run(["gh", "api", f"repos/{TOOLS[tool]['repo']}/releases/tags/{tag.replace('+', '%2B')}"], text=True, capture_output=True)
         # only a clear answer counts, not a failure of the network
         if done.returncode and "HTTP 404" in done.stderr:
@@ -124,6 +125,13 @@ def build(tool, version, tag, work):
     tree = work / "source"
     shutil.copytree(src, tree / tool, symlinks=True, ignore=lambda folder, names: [".git"] if folder == str(src) else [])
     shutil.copytree(HERE / "recipes", tree / "recipes")
+    if tool == "x264":
+        # it counts the commits of the history, which is not here
+        point = version.rsplit(".", 1)[1]
+        (src / "version.sh").write_text(f"""#!/bin/sh
+echo '#define X264_VERSION " r{point}"'
+echo '#define X264_POINTVER "{version}"'
+""")
     if tool == "x265":
         # its own way to tell the version looks for the history, which is not here
         shutil.rmtree(src / ".git")

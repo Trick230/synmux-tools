@@ -24,6 +24,13 @@ close() { # encoded file: every picture there and close to the source
     [ "$db" = inf ] || awk "BEGIN { exit !($db > 35) }" || fail "$db dB"
 }
 case $tool in
+x264)
+    says "$(/out/x264 --version 2>&1)" "$version"
+    for bits in 8 10; do
+        clip "$([ $bits = 8 ] && echo yuv420p || echo yuv420p10le)"
+        /out/x264 --demuxer y4m --crf 16 --preset fast --output-depth $bits -o $bits.264 - < in.y4m 2> log.txt || fail "$(tail -3 log.txt)"
+        close $bits.264
+    done ;;
 x265)
     says "$(/out/x265 --version 2>&1)" "$version"
     for bits in 8 10 12; do
