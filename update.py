@@ -129,7 +129,9 @@ def build(tool, version, tag, work):
         shutil.rmtree(src / ".git")
         (src / "x265Version.txt").write_text(f"repositorychangeset: {commit}\nreleasetagdistance: 0\nreleasetag: {version}\n")
     docker = ["docker", "run", "--rm", "--init", "-v", f"{HERE}/recipes:/recipes:ro", *os.environ.get("DOCKER_EXTRA", "").split()]
-    logged(f"Build {tool} {version}", "timeout", "-k", "60", "5400", *docker, "-v", f"{src}:/src:ro", "-v", f"{out}:/out", spec["image"], "bash", f"/recipes/{tool}.sh")
+    logged(f"Build {tool} {version}", "timeout", "-k", "60", "5400", *docker, "-v", f"{src}:/src:ro", "-v", f"{out}:/out", spec["image"],
+           # what it leaves belongs to root, and must be deleted here
+           "bash", "-c", f"bash /recipes/{tool}.sh; code=$?; chown -R {os.getuid()}:{os.getgid()} /out; exit $code")
     logged(f"Test {tool} {version}", "timeout", "-k", "60", "900", *docker, "-v", f"{out}:/out:ro", "-v", f"{ffmpeg()}:/ffmpeg:ro", TEST_IMAGE, "bash", "/recipes/test.sh", tool, version)
     if (out / "source").is_dir():
         # what else is linked in
