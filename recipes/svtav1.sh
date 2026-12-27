@@ -16,9 +16,13 @@ tar -xzf cargo-c.tar.gz -C /usr/local/bin
 rust_lib() { # repository, tag, folder
     git clone -q --depth 1 -c advice.detachedHead=false -b "$2" "https://github.com/quietvoid/$1" "$1"
     (cd "$1/$3" && cargo cinstall --locked --release --library-type staticlib --prefix /build/deps --libdir lib)
-    # both are linked into a GPL program: their source goes with it
-    mkdir -p /out/source && cp -r "$1" /out/source/ && rm -rf "/out/source/$1/.git" "/out/source/$1/target" "/out/source/$1/$3/target"
-    (cd "$1/$3" && cargo vendor --locked "/out/source/$1/vendor" > /dev/null)
+    # both are linked into a GPL program: their source goes with it, and that of the crates they use here
+    mkdir -p "/out/source/$1/crates"
+    git -C "$1" archive HEAD | tar -x -C "/out/source/$1" --exclude=assets
+    (cd "$1/$3" && cargo tree --locked -e normal --features capi --target x86_64-unknown-linux-gnu --prefix none --format '{p}') > crates.txt
+    sed -nE 's/^([^ ]+) v([^ ]+)( \(proc-macro\))?( \(\*\))?$/\1-\2/p' crates.txt | sort -u | while read -r crate; do
+        cp -r /root/.cargo/registry/src/*/"$crate" "/out/source/$1/crates/"
+    done
 }
 rust_lib dovi_tool "$DOVI" dolby_vision
 rust_lib hdr10plus_tool "$HDR10PLUS" hdr10plus
