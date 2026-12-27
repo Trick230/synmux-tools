@@ -42,11 +42,29 @@ x265)
 svtav1)
     says "$(/out/SvtAv1EncApp --version 2>&1)" "$version"
     clip yuv420p10le
-    for preset in 4 8; do
-        /out/SvtAv1EncApp -i stdin --preset $preset --crf 16 -b $preset.ivf < in.y4m > log.txt 2>&1 || fail "$(tail -3 log.txt)"
+    # as Synmux runs it. 4.3 reports a broken rate control at presets 6 and 8, and still exits with 0
+    for preset in 4 6 8; do
+        /out/SvtAv1EncApp -i stdin --crf 18 --preset $preset --input-depth 10 --progress 0 --lineart-psy-bias 4 --texture-psy-bias 5 \
+            -b $preset.ivf < in.y4m > log.txt 2>&1 || fail "$(tail -3 log.txt)"
+        if grep -m1 'Svt\[error\]' log.txt; then fail "it reports an error at preset $preset"; fi
         close $preset.ivf
     done
     knows /out/SvtAv1EncApp --help --dolby-vision-rpu --hdr10plus-json ;;
+opusenc)
+    says "$(/out/opusenc --version 2>&1)" "$version"
+    "$ff" -v error -nostdin -y -f lavfi -i "sine=440:duration=2:sample_rate=48000,volume=4" -ac 2 -c:a pcm_f32le in.wav
+    "$ff" -v error -nostdin -y -i in.wav in.flac
+    for from in wav flac; do
+        /out/opusenc --bitrate 128 - $from.opus < in.$from 2> log.txt || fail "$(tail -3 log.txt)"
+        # what is left after taking the source away
+        "$ff" -nostdin -hide_banner -i $from.opus -i in.wav -lavfi '[1:a]aeval=-val(0)|-val(1)[n];[0:a][n]amix=normalize=0,volumedetect' -f null - 2> log.txt \
+            || fail "it cannot be decoded: $(tail -3 log.txt)"
+        db=$(grep -o 'mean_volume: [-0-9.]*' log.txt | tail -1 | cut -d' ' -f2)
+        samples=$(grep -o 'n_samples: [0-9]*' log.txt | tail -1 | cut -d' ' -f2)
+        echo "$from: $samples samples, $db dB from the source"
+        [ "$samples" = 192000 ] || fail "$samples samples of 192000"
+        awk "BEGIN { exit !($db < -40) }" || fail "$db dB"
+    done ;;
 avisynth)
     export LD_LIBRARY_PATH=/out
     printf 'ColorBars(320, 240, pixel_type="YV12")\nTrim(0, 29)\nFlipHorizontal()\nFlipHorizontal()\nBilinearResize(640, 360)\n' > good.avs

@@ -2,7 +2,7 @@
 """Builds the newest release of each tool for Linux, tests it and publishes it. Runs every day by itself.
 
 A build that fails never replaces anything: the last good one stays published. It is tried again the next two days,
-then once a week, and after two weeks without success an issue says so (closed again when a build succeeds).
+then once a week (a project that releases daily: once a week from the start), and after two weeks without success an issue says so (closed again when a build succeeds).
 """
 import collections, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
@@ -13,6 +13,7 @@ TOOLS = {
     "x264": dict(repo="Patman86/x264-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x264"]),
     "x265": dict(repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x265"]),
     "svtav1": dict(repo="5fish/SVT-AV1", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=7, files=["SvtAv1EncApp"]),
+    "opusenc": dict(repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=0, files=["opusenc"]),
     # a library uses the system's C++ runtime, so it is built on the oldest one
     "avisynth": dict(repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:22.04", every=0, files=["libavisynth.so"]),
 }
@@ -71,6 +72,15 @@ def newest(tool, releases):
     return max(found)[1:]
 
 
+def before(tool, version, releases):
+    """The greatest version of the series before `version`'s, as (version, tag), or None."""
+    earlier = [r for r in releases if (m := re.fullmatch(TOOLS[tool]["tag"], r["tag_name"])) and number(m[1])[:2] < number(version)[:2]]
+    try:
+        return newest(tool, earlier)
+    except RuntimeError:
+        return None
+
+
 def ours(tool, releases):
     """What is published here of a tool, newest first, as (version, time)."""
     found = [(r["tag_name"].removeprefix(tool + "-"), when(r["published_at"])) for r in releases
@@ -86,8 +96,9 @@ def due(tool, version, published, failed, now, daily=True):
     if published and now - published[0][1] < TOOLS[tool]["every"] * DAY - 7200:
         return False
     # a run started by hand or by a change of the recipes always tries
-    if daily and failed and failed["version"] == version and failed["count"] >= 3:
-        return now - failed["last"] >= 7 * DAY - 7200
+    if daily and failed and failed["version"] != "?":
+        wait = 7 if failed["version"] == version and failed["count"] >= 3 else TOOLS[tool]["every"]
+        return now - failed["last"] >= wait * DAY - 7200
     return True
 
 
@@ -132,6 +143,9 @@ def build(tool, version, tag, work):
 echo '#define X264_VERSION " r{point}"'
 echo '#define X264_POINTVER "{version}"'
 """)
+    if tool == "opusenc":
+        shutil.rmtree(src / ".git")
+        (src / "package_version").write_text(f'PACKAGE_VERSION="{version}"\n')
     if tool == "x265":
         # its own way to tell the version looks for the history, which is not here
         shutil.rmtree(src / ".git")
@@ -144,11 +158,16 @@ echo '#define X264_POINTVER "{version}"'
     if (out / "source").is_dir():
         # what else is linked in
         shutil.copytree(out / "source", tree / "libraries", symlinks=True)
+        for f in sorted((out / "source").glob("*/*")) + sorted((out / "source").glob("*/crates/*/*")):
+            if f.is_file() and re.match("(COPYING|LICEN[SC]E)", f.name):
+                (out / "licences").mkdir(exist_ok=True)
+                shutil.copy(f, out / "licences" / f"{f.parent.name}-{f.name}")
+    more = ["licences"] if (out / "licences").is_dir() else []
     licences = sorted(f.name for f in src.iterdir() if f.is_file() and re.match("(COPYING|LICEN[SC]E|PATENTS)", f.name)) or ["distrib/gpl.txt"]
     source, asset = work / f"{tool}-{version}-source.tar.xz", work / f"{tool}-{version}-linux-x64.tar.xz"
     env = os.environ | {"XZ_OPT": "-T0"}
     run("tar", "-cJf", source, "--owner=0", "--group=0", "-C", tree, ".", env=env)
-    run("tar", "-cJf", asset, "--owner=0", "--group=0", "-C", out, *spec["files"], "-C", src, *licences, env=env)
+    run("tar", "-cJf", asset, "--owner=0", "--group=0", "-C", out, *spec["files"], *more, "-C", src, *licences, env=env)
     return asset, source, commit
 
 
@@ -202,27 +221,34 @@ def save(state, message):
     raise RuntimeError("the state could not be saved")
 
 
+def make(tool, version, tag):
+    """Builds, tests and publishes a version; its commit."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
+        asset, source, commit = build(tool, version, tag, pathlib.Path(work))
+        publish(tool, version, tag, asset, source, commit)
+    print(f"{tool}: {version} published", flush=True)
+    return commit
+
+
 def update(tool, mine, now):
     """One tool; what goes wrong is kept in `mine`, for the next runs."""
-    failed, version = mine.get("failed"), "?"
+    failed, version, published, theirs = mine.get("failed"), "?", None, []
     try:
         published = ours(tool, api("repos/{owner}/{repo}/releases?per_page=100"))
-        version, tag = newest(tool, api(f"repos/{TOOLS[tool]['repo']}/releases?per_page=60"))
+        theirs = api(f"repos/{TOOLS[tool]['repo']}/releases?per_page=100")
+        version, tag = newest(tool, theirs)
         for v in withdrawn(tool, version, published):
             print(f"{tool}: {v} was withdrawn by its project", flush=True)
             delete(tool, v)
             published = [p for p in published if p[0] != v]
         if due(tool, version, published, failed, now, os.environ.get("GITHUB_EVENT_NAME") == "schedule"):
-            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
-                asset, source, commit = build(tool, version, tag, pathlib.Path(work))
-                publish(tool, version, tag, asset, source, commit)
+            commit = make(tool, version, tag)
             published.insert(0, (version, now))
             mine.update(version=version, commit=commit)
             mine.pop("failed", None)
-            print(f"{tool}: {version} published", flush=True)
         else:
             print(f"{tool}: nothing to do, {version} is the newest", flush=True)
-            if failed and (failed["version"] != version or published and number(version) <= number(published[0][0])):
+            if failed and (failed["version"] == "?" or published and number(version) <= number(published[0][0])):
                 mine.pop("failed", None)
         failed = mine.get("failed")
     except Exception as e:
@@ -230,6 +256,12 @@ def update(tool, mine, now):
         same = failed and failed["version"] == version
         mine["failed"] = dict(version=version, error=str(e), last=int(now), count=failed["count"] + 1 if same else 1,
                               since=failed["since"] if failed else int(now))
+        # a series that starts broken must not leave the tool without any build
+        if version != "?" and published == [] and (last := before(tool, version, theirs)):
+            try:
+                mine.update(version=last[0], commit=make(tool, *last))
+            except Exception as e:
+                print(f"::warning::{tool} {last[0]}: {ascii(str(e))}", flush=True)
         return
     for v in old(published, now):
         try:

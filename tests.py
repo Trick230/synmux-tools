@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The decisions of update.py, without network."""
 import unittest
+import unittest.mock
 import update
 from update import DAY, due, newest, old, ours
 
@@ -42,6 +43,16 @@ class Tests(unittest.TestCase):
         self.assertTrue(due("x265", "4.4", [], failed(9, 1), NOW))
         self.assertTrue(due("x265", "4.3", [], failed(9, 1), NOW, daily=False))
 
+    def test_the_series_before(self):
+        theirs = [release("v4.3.261231"), release("v4.3.261213"), release("v2.3.261213"), release("v2.3.261212")]
+        self.assertEqual(update.before("svtav1", "4.3.261231", theirs), ("2.3.261213", "v2.3.261213"))
+        self.assertIsNone(update.before("svtav1", "2.3.261213", theirs))
+
+    def test_failures_of_a_daily_project_also_wait_a_week(self):
+        failed = dict(version="4.3.1", count=1, last=NOW - DAY)
+        self.assertFalse(due("svtav1", "4.3.2", [], failed, NOW))
+        self.assertTrue(due("svtav1", "4.3.2", [], failed | dict(last=NOW - 7 * DAY), NOW))
+
     def test_two_settled_releases_always_stay(self):
         at = lambda *days: [(str(9 - i), NOW - d * DAY) for i, d in enumerate(days)]
         self.assertEqual(old(at(0, 1, 2), NOW), [])
@@ -72,6 +83,36 @@ class Tests(unittest.TestCase):
             self.assertEqual(calls[-1][:4], ("gh", "issue", "close", 7))
         finally:
             update.api, update.run, update.build, update.publish, update.withdrawn = keep
+
+    def test_forty_days_of_a_broken_series(self):
+        """A project that releases every day, whose new series never passes: one build a week, one issue, the old series published."""
+        built, issues, mine, here = [], [], {}, []
+        keep = update.api, update.run, update.make, update.withdrawn
+        def make(tool, version, tag):
+            built.append((day, version))
+            if version.startswith("4."):
+                raise RuntimeError("it reports an error")
+            here.append(release(f"{tool}-{version}"))
+            return "abc"
+        try:
+            update.api = lambda path: here if "{owner}" in path else [release("v2.3.1"), release(f"v4.3.{day + 1}", published_at="2026-12-02T00:00:00Z")]
+            update.run = lambda *a, **k: issues.append(day) or "https://github.com/x/y/issues/7\n"
+            update.make, update.withdrawn = make, lambda *a: []
+            with unittest.mock.patch.dict(update.os.environ, GITHUB_EVENT_NAME="schedule"):
+                for day in range(40):
+                    update.update("svtav1", mine, NOW + day * DAY)
+                    update.issue("svtav1", mine, NOW + day * DAY)
+            self.assertEqual([d for d, v in built if v[0] == "4"], [0, 7, 14, 21, 28, 35])
+            self.assertEqual([b for b in built if b[1][0] == "2"], [(0, "2.3.1")])
+            self.assertEqual(issues, [14])
+            # a name of another form, with nothing published
+            here.clear()
+            mine.clear()
+            update.api = lambda path: here if "{owner}" in path else [release("v5.0-psy")]
+            update.update("svtav1", mine, NOW)
+            self.assertEqual(mine["failed"]["version"], "?")
+        finally:
+            update.api, update.run, update.make, update.withdrawn = keep
 
 
 if __name__ == "__main__":
