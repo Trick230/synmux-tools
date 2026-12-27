@@ -130,8 +130,10 @@ def due(tool, version, published, failed, now, daily=True):
     """Whether to build `version` today."""
     if published and number(version) <= number(published[0][0]):
         return False
+    # a new series does not wait for the one before it, which may be here only because the new one failed
+    same = published and number(version)[:2] == number(published[0][0])[:2]
     # an hour less, twice: the daily run does not start at the same second
-    if published and now - published[0][1] < TOOLS[tool]["every"] * DAY - 7200:
+    if same and now - published[0][1] < TOOLS[tool]["every"] * DAY - 7200:
         return False
     # a run started by hand or by a change of the recipes always tries
     if daily and failed and failed["version"] != "?":

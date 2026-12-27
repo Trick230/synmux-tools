@@ -46,8 +46,9 @@ class Tests(unittest.TestCase):
         self.assertTrue(due("x265", "4.3", [("4.2", NOW - DAY)], None, NOW))
         self.assertFalse(due("x265", "4.3", [("4.3", NOW - 90 * DAY)], None, NOW))
         self.assertFalse(due("x265", "4.2", [("4.3", NOW - 90 * DAY)], None, NOW))
-        self.assertFalse(due("svtav1", "4.4", [("4.3", NOW - 6 * DAY)], None, NOW))
-        self.assertTrue(due("svtav1", "4.4", [("4.3", NOW - 7 * DAY + 600)], None, NOW))
+        self.assertFalse(due("svtav1", "4.3.2", [("4.3.1", NOW - 6 * DAY)], None, NOW))
+        self.assertTrue(due("svtav1", "4.3.2", [("4.3.1", NOW - 7 * DAY + 600)], None, NOW))
+        self.assertTrue(due("svtav1", "4.3.1", [("2.3.9", NOW - 60)], None, NOW))
 
     def test_a_failed_version_is_tried_less_and_less(self):
         def failed(count, days):

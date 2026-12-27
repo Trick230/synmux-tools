@@ -23,7 +23,7 @@ Every day `update.py` looks at the releases of these projects. For a new one it:
 
 When a new series of a tool fails and nothing is published yet, the last release of the series before is built instead.
 
-SVT-AV1 is released almost daily, so it is built at most once a week. Two releases of each tool that are over a week old are
+SVT-AV1 is released almost daily, so it is built at most once a week (a new series does not wait). Two releases of each tool that are over a week old are
 kept, besides the newer ones.
 
 When a build fails, the last good one stays. It is tried again on the next two days, then once a week (SVT-AV1: once a week from the start). After two weeks
