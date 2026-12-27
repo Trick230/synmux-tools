@@ -13,7 +13,8 @@ TOOLS = {
     "x264": dict(repo="Patman86/x264-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x264"]),
     "x265": dict(repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x265"]),
     "svtav1": dict(repo="5fish/SVT-AV1", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=7, files=["SvtAv1EncApp"]),
-    "opusenc": dict(repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=0, files=["opusenc"]),
+    # `tags`: its versions are tags, few of them with a release on GitHub
+    "opusenc": dict(tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=0, files=["opusenc"]),
     # a library uses the system's C++ runtime, so it is built on the oldest one
     "avisynth": dict(repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:22.04", every=0, files=["libavisynth.so"]),
 }
@@ -57,6 +58,15 @@ def number(version):
 
 def when(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def upstream(tool):
+    """The releases of a tool's project, or its tags in the same form. Among tags, those of another form are no versions."""
+    spec = TOOLS[tool]
+    if not spec.get("tags"):
+        return api(f"repos/{spec['repo']}/releases?per_page=100")
+    names = [r["ref"].removeprefix("refs/tags/") for r in api(f"repos/{spec['repo']}/git/matching-refs/tags/v")]
+    return [dict(tag_name=n, draft=False, prerelease=False, published_at="2000-01-01T00:00:00Z") for n in names if re.fullmatch(spec["tag"], n)]
 
 
 def newest(tool, releases):
@@ -109,7 +119,7 @@ def withdrawn(tool, version, published):
         if number(v) <= number(version):
             break
         tag = ("" if tool in ("x264", "x265") else "v") + v
-        done = subprocess.run(["gh", "api", f"repos/{TOOLS[tool]['repo']}/releases/tags/{tag.replace('+', '%2B')}"], text=True, capture_output=True)
+        done = subprocess.run(["gh", "api", f"repos/{TOOLS[tool]['repo']}/{'git/ref' if TOOLS[tool].get('tags') else 'releases'}/tags/{tag.replace('+', '%2B')}"], text=True, capture_output=True)
         # only a clear answer counts, not a failure of the network
         if done.returncode and "HTTP 404" in done.stderr:
             gone.append(v)
@@ -183,7 +193,7 @@ def ffmpeg():
 def publish(tool, version, tag, asset, source, commit):
     name, repo = f"{tool}-{version}", TOOLS[tool]["repo"]
     sha = hashlib.sha256(asset.read_bytes()).hexdigest()
-    notes = (f"Built from [{repo}](https://github.com/{repo}/releases/tag/{tag}), commit `{commit}`, "
+    notes = (f"Built from [{repo}](https://github.com/{repo}/tree/{tag}), commit `{commit}`, "
              f"with `recipes/{tool}.sh`. The source used is attached.\n\nSHA-256 of the program's archive: `{sha}`")
     # what an interrupted run left; nothing to delete is the usual case
     subprocess.run(["gh", "release", "delete", name, "--yes", "--cleanup-tag"], stderr=subprocess.DEVNULL)
@@ -235,7 +245,7 @@ def update(tool, mine, now):
     failed, version, published, theirs = mine.get("failed"), "?", None, []
     try:
         published = ours(tool, api("repos/{owner}/{repo}/releases?per_page=100"))
-        theirs = api(f"repos/{TOOLS[tool]['repo']}/releases?per_page=100")
+        theirs = upstream(tool)
         version, tag = newest(tool, theirs)
         for v in withdrawn(tool, version, published):
             print(f"{tool}: {v} was withdrawn by its project", flush=True)

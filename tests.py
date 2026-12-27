@@ -43,6 +43,14 @@ class Tests(unittest.TestCase):
         self.assertTrue(due("x265", "4.4", [], failed(9, 1), NOW))
         self.assertTrue(due("x265", "4.3", [], failed(9, 1), NOW, daily=False))
 
+    def test_a_project_with_tags_only(self):
+        keep = update.api
+        try:
+            update.api = lambda path: [dict(ref="refs/tags/" + t) for t in ("v1.5.2", "v1.6.1", "v1.6", "v1.7-rc1", "v1.10-beta")]
+            self.assertEqual(newest("opusenc", update.upstream("opusenc")), ("1.6.1", "v1.6.1"))
+        finally:
+            update.api = keep
+
     def test_the_series_before(self):
         theirs = [release("v4.3.261231"), release("v4.3.261213"), release("v2.3.261213"), release("v2.3.261212")]
         self.assertEqual(update.before("svtav1", "4.3.261231", theirs), ("2.3.261213", "v2.3.261213"))
