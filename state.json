@@ -5,6 +5,10 @@
   },
   "seen": 1798330424,
   "svtav1": {},
+  "x264": {
+    "commit": "518da5b681a7a2c60afd91703778aeca426e9616",
+    "version": "0.165.3223+44"
+  },
   "x265": {
     "commit": "1e85ca6eb3e2a287ee3f3df6399bb142d1f93b0b",
     "version": "4.3+22+73"
