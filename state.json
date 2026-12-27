@@ -1,5 +1,14 @@
 {
   "seen": 1798330424,
+  "svtav1": {
+    "failed": {
+      "count": 1,
+      "error": "[Errno 1] Operation not permitted: '/tmp/tmpxd1oonn2/out/source'",
+      "last": 1798330424,
+      "since": 1798330424,
+      "version": "4.3.261231"
+    }
+  },
   "x265": {
     "commit": "1e85ca6eb3e2a287ee3f3df6399bb142d1f93b0b",
     "version": "4.3+22+73"
