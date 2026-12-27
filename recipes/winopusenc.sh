@@ -6,6 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/opus-parts.sh"
 mkdir -p "$WORK" && cd "$WORK"
 get_all "$OUT"
+export CFLAGS=-w # flac asks clang for every warning there is
 read -ra how <<< "${CMAKE_HOW--A x64 -T ClangCL}"
 build() { # source, more options
     local to; to=$(basename "$1")-build

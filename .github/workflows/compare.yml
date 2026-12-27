@@ -20,8 +20,8 @@ jobs:
           git clone -q --depth 1 -b v1.6.1 https://github.com/xiph/opus src
           rm -rf src/.git && echo 'PACKAGE_VERSION="1.6.1"' > src/package_version
           export SRC=$PWD/src
-          OUT=$PWD/clang WORK=$PWD/w1 bash tools/recipes/winopusenc.sh > clang.log 2>&1 || { tail -60 clang.log; exit 1; }
-          OUT=$PWD/msvc WORK=$PWD/w2 CMAKE_HOW="-A x64" bash tools/recipes/winopusenc.sh > msvc.log 2>&1 || tail -60 msvc.log
+          OUT=$PWD/clang WORK=$PWD/w1 bash tools/recipes/winopusenc.sh > clang.log 2>&1 || { grep -E 'error|Error' clang.log | sort -u | cut -c1-300 | head -40; tail -15 clang.log; exit 1; }
+          OUT=$PWD/msvc WORK=$PWD/w2 CMAKE_HOW="-A x64" bash tools/recipes/winopusenc.sh > msvc.log 2>&1 || { grep -E 'error|Error' msvc.log | sort -u | cut -c1-300 | head -40; tail -15 msvc.log; }
           grep -hE 'compiler identification|warning' clang.log msvc.log | sort | uniq -c | sort -rn | cut -c1-200 | head -20
       - run: |
           mkdir -p rare ff
