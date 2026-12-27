@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Builds the newest release of each tool for Linux, tests it and publishes it. Runs every day by itself.
+
+A build that fails never replaces anything: the last good one stays published. It is tried again the next two days,
+then once a week, and after two weeks without success an issue says so (closed again when a build succeeds).
+"""
+import collections, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+STATE = HERE / "state.json"
+TOOLS = {
+    # `every`: days between two builds, for projects that release almost daily
+    "x265": dict(repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x265"]),
+    "svtav1": dict(repo="5fish/SVT-AV1", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=7, files=["SvtAv1EncApp"]),
+    # a library uses the system's C++ runtime, so it is built on the oldest one
+    "avisynth": dict(repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:22.04", every=0, files=["libavisynth.so"]),
+}
+TEST_IMAGE = "ubuntu:22.04"
+FFMPEG = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+DAY = 86400
+KEEP_DAYS = 7
+
+
+def run(*args, tries=1, **kw):
+    """Runs a program; its output. With `tries`, again after a pause: for the network."""
+    for n in range(tries):
+        done = subprocess.run([str(a) for a in args], text=True, stdout=subprocess.PIPE, **kw)
+        if done.returncode == 0:
+            return done.stdout
+        if n + 1 < tries:
+            time.sleep(20 * (n + 1))
+    raise RuntimeError(f"{' '.join(map(str, args[:3]))} failed with code {done.returncode}")
+
+
+def logged(what, *args):
+    """Runs a long program with its output in the log of the run, folded; the error carries its last lines."""
+    print(f"::group::{what}", flush=True)
+    last = collections.deque(maxlen=6)
+    with subprocess.Popen([str(a) for a in args], text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+        for line in p.stdout:
+            print(line, end="", flush=True)
+            last.append(line.strip()[:300])
+    print("::endgroup::", flush=True)
+    if p.returncode:
+        raise RuntimeError(f"{what}: code {p.returncode}: " + " | ".join(last))
+
+
+def api(path):
+    return json.loads(run("gh", "api", path, tries=4))
+
+
+def number(version):
+    return [int(p) for p in re.split(r"[.+]", version)]
+
+
+def when(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def newest(tool, releases):
+    """The greatest version among a project's releases, as (version, tag)."""
+    usable = [r for r in releases if not r["draft"] and not r["prerelease"]]
+    if not usable:
+        raise RuntimeError(f"no usable release in {TOOLS[tool]['repo']}")
+    # names of another form must show: with the old ones still there, updates would stop in silence
+    last = max(usable, key=lambda r: when(r["published_at"]))["tag_name"]
+    if not re.fullmatch(TOOLS[tool]["tag"], last):
+        raise RuntimeError(f"the last release of {TOOLS[tool]['repo']} has a name of another form: {ascii(last)}")
+    found = [(number(m[1]), m[1], m[0]) for r in usable if (m := re.fullmatch(TOOLS[tool]["tag"], r["tag_name"]))]
+    return max(found)[1:]
+
+
+def ours(tool, releases):
+    """What is published here of a tool, newest first, as (version, time)."""
+    found = [(r["tag_name"].removeprefix(tool + "-"), when(r["published_at"])) for r in releases
+             if r["tag_name"].startswith(tool + "-") and not r["draft"]]
+    return sorted(found, key=lambda f: number(f[0]), reverse=True)
+
+
+def due(tool, version, published, failed, now, daily=True):
+    """Whether to build `version` today."""
+    if published and number(version) <= number(published[0][0]):
+        return False
+    # an hour less, twice: the daily run does not start at the same second
+    if published and now - published[0][1] < TOOLS[tool]["every"] * DAY - 7200:
+        return False
+    # a run started by hand or by a change of the recipes always tries
+    if daily and failed and failed["version"] == version and failed["count"] >= 3:
+        return now - failed["last"] >= 7 * DAY - 7200
+    return True
+
+
+def withdrawn(tool, version, published):
+    """The versions published here, above the project's newest, whose release the project took back."""
+    gone = []
+    for v, _ in published:
+        if number(v) <= number(version):
+            break
+        tag = ("" if tool == "x265" else "v") + v
+        done = subprocess.run(["gh", "api", f"repos/{TOOLS[tool]['repo']}/releases/tags/{tag.replace('+', '%2B')}"], text=True, capture_output=True)
+        # only a clear answer counts, not a failure of the network
+        if done.returncode and "HTTP 404" in done.stderr:
+            gone.append(v)
+    return gone
+
+
+def delete(tool, version):
+    run("gh", "release", "delete", f"{tool}-{version}", "--yes", "--cleanup-tag")
+
+
+def old(published, now):
+    """The releases to delete: Synmux waits days before it uses a new one, so two that are old enough stay."""
+    settled = [v for v, t in published if now - t >= KEEP_DAYS * DAY]
+    return settled[2:]
+
+
+def build(tool, version, tag, work):
+    """The files to publish, built and tested, and the commit they come from."""
+    spec = TOOLS[tool]
+    src, out = work / "src", work / "out"
+    out.mkdir()
+    run("git", "-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "-b", tag, f"https://github.com/{spec['repo']}", src, tries=4)
+    commit = run("git", "-C", src, "rev-parse", "HEAD").strip()
+    tree = work / "source"
+    shutil.copytree(src, tree / tool, symlinks=True, ignore=lambda folder, names: [".git"] if folder == str(src) else [])
+    shutil.copytree(HERE / "recipes", tree / "recipes")
+    if tool == "x265":
+        # its own way to tell the version looks for the history, which is not here
+        shutil.rmtree(src / ".git")
+        (src / "x265Version.txt").write_text(f"repositorychangeset: {commit}\nreleasetagdistance: 0\nreleasetag: {version}\n")
+    docker = ["docker", "run", "--rm", "--init", "-v", f"{HERE}/recipes:/recipes:ro", *os.environ.get("DOCKER_EXTRA", "").split()]
+    logged(f"Build {tool} {version}", "timeout", "-k", "60", "5400", *docker, "-v", f"{src}:/src:ro", "-v", f"{out}:/out", spec["image"], "bash", f"/recipes/{tool}.sh")
+    logged(f"Test {tool} {version}", "timeout", "-k", "60", "900", *docker, "-v", f"{out}:/out:ro", "-v", f"{ffmpeg()}:/ffmpeg:ro", TEST_IMAGE, "bash", "/recipes/test.sh", tool, version)
+    if (out / "source").is_dir():
+        # what else is linked in
+        shutil.copytree(out / "source", tree / "libraries", symlinks=True)
+    licences = sorted(f.name for f in src.iterdir() if f.is_file() and re.match("(COPYING|LICEN[SC]E|PATENTS)", f.name)) or ["distrib/gpl.txt"]
+    source, asset = work / f"{tool}-{version}-source.tar.xz", work / f"{tool}-{version}-linux-x64.tar.xz"
+    env = os.environ | {"XZ_OPT": "-T0"}
+    run("tar", "-cJf", source, "--owner=0", "--group=0", "-C", tree, ".", env=env)
+    run("tar", "-cJf", asset, "--owner=0", "--group=0", "-C", out, *spec["files"], "-C", src, *licences, env=env)
+    return asset, source, commit
+
+
+def ffmpeg():
+    folder = pathlib.Path(tempfile.gettempdir()) / "synmux-tools-ffmpeg"
+    if not (folder / "ffmpeg").is_file():
+        folder.mkdir(exist_ok=True)
+        run("curl", "-fsSL", "--retry", "5", "-o", folder / "ffmpeg.tar.xz", FFMPEG, tries=3)
+        run("tar", "-xJf", folder / "ffmpeg.tar.xz", "-C", folder, "--strip-components", "2", "--wildcards", "*/bin/ffmpeg")
+    return folder
+
+
+def publish(tool, version, tag, asset, source, commit):
+    name, repo = f"{tool}-{version}", TOOLS[tool]["repo"]
+    sha = hashlib.sha256(asset.read_bytes()).hexdigest()
+    notes = (f"Built from [{repo}](https://github.com/{repo}/releases/tag/{tag}), commit `{commit}`, "
+             f"with `recipes/{tool}.sh`. The source used is attached.\n\nSHA-256 of the program's archive: `{sha}`")
+    # what an interrupted run left; nothing to delete is the usual case
+    subprocess.run(["gh", "release", "delete", name, "--yes", "--cleanup-tag"], stderr=subprocess.DEVNULL)
+    # gh keeps it a draft until every file is there
+    run("gh", "release", "create", name, asset, source, "--title", f"{tool} {version}", "--notes", notes, tries=3)
+    there = {a["name"]: a.get("digest") for a in api(f"repos/{{owner}}/{{repo}}/releases/tags/{name.replace('+', '%2B')}")["assets"]}
+    if there.get(asset.name) != f"sha256:{sha}":
+        run("gh", "release", "delete", name, "--yes", "--cleanup-tag")
+        raise RuntimeError("the published file is not the one that was built")
+
+
+def issue(tool, mine, now):
+    """Opens one issue about a tool that stays broken, and closes it once it is not."""
+    failed = mine.get("failed")
+    if failed and now - failed["since"] >= 14 * DAY and "issue" not in mine:
+        body = f"Version {failed['version']}:\n\n```\n{failed['error']}\n```\n\nThe last good build stays published. This closes by itself when a build succeeds."
+        mine["issue"] = int(run("gh", "issue", "create", "--title", f"{tool} no longer builds", "--body", body).strip().rsplit("/", 1)[1])
+    elif not failed and "issue" in mine:
+        run("gh", "issue", "close", mine["issue"], "--comment", "It builds again.")
+        del mine["issue"]
+
+
+def save(state, message):
+    STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    git = ["git", "-C", HERE, "-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
+    run(*git, "add", "state.json")
+    if subprocess.run([*map(str, git), "diff", "--cached", "--quiet"]).returncode == 0:
+        return
+    run(*git, "commit", "-qm", message)
+    for n in range(4):
+        pulled = subprocess.run([*map(str, git), "pull", "-q", "--rebase"]).returncode == 0
+        if pulled and subprocess.run([*map(str, git), "push", "-q"]).returncode == 0:
+            return
+        time.sleep(10)
+    raise RuntimeError("the state could not be saved")
+
+
+def update(tool, mine, now):
+    """One tool; what goes wrong is kept in `mine`, for the next runs."""
+    failed, version = mine.get("failed"), "?"
+    try:
+        published = ours(tool, api("repos/{owner}/{repo}/releases?per_page=100"))
+        version, tag = newest(tool, api(f"repos/{TOOLS[tool]['repo']}/releases?per_page=60"))
+        for v in withdrawn(tool, version, published):
+            print(f"{tool}: {v} was withdrawn by its project", flush=True)
+            delete(tool, v)
+            published = [p for p in published if p[0] != v]
+        if due(tool, version, published, failed, now, os.environ.get("GITHUB_EVENT_NAME") == "schedule"):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
+                asset, source, commit = build(tool, version, tag, pathlib.Path(work))
+                publish(tool, version, tag, asset, source, commit)
+            published.insert(0, (version, now))
+            mine.update(version=version, commit=commit)
+            mine.pop("failed", None)
+            print(f"{tool}: {version} published", flush=True)
+        else:
+            print(f"{tool}: nothing to do, {version} is the newest", flush=True)
+            if failed and (failed["version"] != version or published and number(version) <= number(published[0][0])):
+                mine.pop("failed", None)
+        failed = mine.get("failed")
+    except Exception as e:
+        print(f"::warning::{tool} {version}: {ascii(str(e))}", flush=True)
+        same = failed and failed["version"] == version
+        mine["failed"] = dict(version=version, error=str(e), last=int(now), count=failed["count"] + 1 if same else 1,
+                              since=failed["since"] if failed else int(now))
+        return
+    for v in old(published, now):
+        try:
+            delete(tool, v)
+        except Exception as e:
+            print(f"::warning::{tool} {v} was not deleted: {ascii(str(e))}", flush=True)
+
+
+def main():
+    now = time.time()
+    state = json.loads(STATE.read_text()) if STATE.is_file() else {}
+    # GitHub stops the schedule of a repository where nothing happens for 60 days: this makes a commit
+    if now - state.get("seen", 0) >= 30 * DAY:
+        state["seen"] = int(now)
+    for tool in TOOLS:
+        mine = state.setdefault(tool, {})
+        update(tool, mine, now)
+        try:
+            issue(tool, mine, now)
+        except Exception as e:
+            print(f"::warning::the issue about {tool}: {ascii(str(e))}", flush=True)
+        save(state, f"Update the state of {tool}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

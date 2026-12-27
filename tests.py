@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""The decisions of update.py, without network."""
+import unittest
+import update
+from update import DAY, due, newest, old, ours
+
+NOW = 2_000_000_000
+
+
+def release(tag, **more):
+    return dict(tag_name=tag, draft=False, prerelease=False, published_at="2026-12-01T00:00:00Z") | more
+
+
+class Tests(unittest.TestCase):
+    def test_the_greatest_version_wins(self):
+        got = newest("x265", [release("4.2+68+68"), release("4.10"), release("4.3+22+73"), release("5.0", prerelease=True), release("6.0", draft=True)])
+        self.assertEqual(got, ("4.10", "4.10"))
+        self.assertEqual(newest("svtav1", [release("v4.3.261226"), release("v4.3.261231")]), ("4.3.261231", "v4.3.261231"))
+        with self.assertRaises(RuntimeError):
+            newest("avisynth", [release("3.7.6")])
+        with self.assertRaises(RuntimeError):
+            newest("x265", [release("4.3"), release("4.4-10", published_at="2026-12-02T00:00:00Z")])
+
+    def test_what_is_published(self):
+        got = ours("x265", [release("x265-4.2"), release("svtav1-4.3.1"), release("x265-4.10"), release("x265-5.0", draft=True)])
+        self.assertEqual([v for v, _ in got], ["4.10", "4.2"])
+
+    def test_when_to_build(self):
+        self.assertTrue(due("x265", "4.3", [], None, NOW))
+        self.assertTrue(due("x265", "4.3", [("4.2", NOW - DAY)], None, NOW))
+        self.assertFalse(due("x265", "4.3", [("4.3", NOW - 90 * DAY)], None, NOW))
+        self.assertFalse(due("x265", "4.2", [("4.3", NOW - 90 * DAY)], None, NOW))
+        self.assertFalse(due("svtav1", "4.4", [("4.3", NOW - 6 * DAY)], None, NOW))
+        self.assertTrue(due("svtav1", "4.4", [("4.3", NOW - 7 * DAY + 600)], None, NOW))
+
+    def test_a_failed_version_is_tried_less_and_less(self):
+        def failed(count, days):
+            return dict(version="4.3", count=count, last=NOW - days * DAY)
+        self.assertTrue(due("x265", "4.3", [], failed(2, 1), NOW))
+        self.assertFalse(due("x265", "4.3", [], failed(3, 1), NOW))
+        self.assertTrue(due("x265", "4.3", [], failed(3, 7), NOW))
+        self.assertTrue(due("x265", "4.4", [], failed(9, 1), NOW))
+        self.assertTrue(due("x265", "4.3", [], failed(9, 1), NOW, daily=False))
+
+    def test_two_settled_releases_always_stay(self):
+        at = lambda *days: [(str(9 - i), NOW - d * DAY) for i, d in enumerate(days)]
+        self.assertEqual(old(at(0, 1, 2), NOW), [])
+        self.assertEqual(old(at(0, 1, 20, 30), NOW), [])
+        self.assertEqual(old(at(0, 8, 20, 30, 40), NOW), ["6", "5"])
+
+    def test_a_whole_run(self):
+        """Failures are counted, the issue opens once, and a later run that finds the version published clears them."""
+        calls, mine = [], {}
+        theirs = [release("4.3")]
+        here = []
+        keep = update.api, update.run, update.build, update.publish, update.withdrawn
+        def broken(*a):
+            raise RuntimeError("no compiler")
+        try:
+            update.api = lambda path: here if "{owner}" in path else theirs
+            update.run = lambda *a, **k: calls.append(a) or "https://github.com/x/y/issues/7\n"
+            update.build, update.withdrawn = broken, lambda *a: []
+            for day in (0, 1, 15, 16):
+                update.update("x265", mine, NOW + day * DAY)
+                update.issue("x265", mine, NOW + day * DAY)
+            self.assertEqual((mine["failed"]["count"], mine["failed"]["since"], mine["issue"]), (4, NOW, 7))
+            self.assertEqual([c[:3] for c in calls], [("gh", "issue", "create")])
+            here.append(release("x265-4.3"))
+            update.update("x265", mine, NOW + 17 * DAY)
+            update.issue("x265", mine, NOW + 17 * DAY)
+            self.assertEqual(mine, {})
+            self.assertEqual(calls[-1][:4], ("gh", "issue", "close", 7))
+        finally:
+            update.api, update.run, update.build, update.publish, update.withdrawn = keep
+
+
+if __name__ == "__main__":
+    unittest.main()

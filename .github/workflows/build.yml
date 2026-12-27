@@ -1,0 +1,27 @@
+# No actions of others, only what the runner has (git, gh, docker, python3): nothing here goes out of date by itself.
+name: Build
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["update.py", "recipes/**", ".github/workflows/**"]
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: build
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh auth setup-git
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" tools
+          cd tools
+          python3 tests.py
+          python3 update.py

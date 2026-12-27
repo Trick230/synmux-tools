@@ -1,0 +1,35 @@
+# synmux-tools
+
+Linux builds (x64) of command-line tools that their projects publish only for Windows, or only for the newest
+systems. [Synmux](https://github.com/Trick230/Synmux) can install them, and anyone can download them from
+[Releases](../../releases).
+
+| Tool | Source | Needs |
+|---|---|---|
+| x265 (8, 10 and 12 bits) | [Patman86/x265-Mod-by-Patman](https://github.com/Patman86/x265-Mod-by-Patman) | any x64 Linux |
+| SVT-AV1 (`SvtAv1EncApp`) | [5fish/SVT-AV1](https://github.com/5fish/SVT-AV1) | any x64 Linux, a processor with AVX2 |
+| AviSynth+ (`libavisynth.so`) | [AviSynth/AviSynthPlus](https://github.com/AviSynth/AviSynthPlus) | glibc 2.35 (Ubuntu 22.04) or newer |
+
+## How it works
+
+Every day `update.py` looks at the releases of these projects. For a new one it:
+
+1. builds the code of that release, never of a branch, with the recipe in `recipes/`, inside a container;
+2. tests the result on Ubuntu 22.04: its version, and real encodes compared with their source (for AviSynth+, scripts opened by FFmpeg);
+3. publishes it only if every test passes, with its SHA-256 and the source used.
+
+SVT-AV1 is released almost daily, so it is built at most once a week. Two releases of each tool that are over a week old are
+kept, besides the newer ones.
+
+When a build fails, the last good one stays. It is tried again on the next two days, then once a week. After two weeks
+without success an issue opens, and it closes by itself when a build succeeds.
+
+## Running it by hand
+
+**Actions → Build → Run workflow** looks for new releases at once. `python3 tests.py` tests the decisions of `update.py`
+without network.
+
+## Licences
+
+The recipes and scripts of this repository come with no warranty. Each tool keeps its own licence, which is in its archive.
+The source of each build is attached to its release.
