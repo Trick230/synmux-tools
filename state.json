@@ -3,6 +3,10 @@
     "commit": "523370a39933e2f9c208a5d74c1d35d43d177a76",
     "version": "3.7.6"
   },
+  "opusenc": {
+    "commit": "ddbe48383984d56acd9e1ab6a090c54ca6b735a6",
+    "version": "1.5.2"
+  },
   "seen": 1798330424,
   "svtav1": {},
   "x264": {
