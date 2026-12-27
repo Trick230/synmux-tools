@@ -9,15 +9,8 @@
   },
   "seen": 1798330424,
   "svtav1": {
-    "commit": "fd0fa673fe35b7ae9d441a3ba54554ab0f3be038",
-    "failed": {
-      "count": 1,
-      "error": "Test svtav1 4.3.270101: code 1: c9d5474fbbdf: Pull complete | Digest: sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f | Status: Downloaded newer image for ubuntu:22.04 | 4.ivf: 56.975055 dB | Encoding          Svt[error]: balancing qstep based RC / Frame   1 / Supposedly unreachable code reached (!use_qstep_based_q_calc) | TEST FAILED: it reports an error at preset 6",
-      "last": 1798387048,
-      "since": 1798387048,
-      "version": "4.3.270101"
-    },
-    "version": "2.3.261212"
+    "commit": "648cc07eb06b39252e05e62f3109fabfe7a58e39",
+    "version": "4.3.270101"
   },
   "winopusenc": {
     "commit": "22244de5a79bd1d6d623c32e72bf1954b56235be",
