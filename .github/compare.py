@@ -26,3 +26,4 @@ for wav, rates in (("in.wav", (128, 192)), ("in6.wav", (384,))):
         for n in exes:
             print(f"{wav} {rate}: {n:9} median {statistics.median(times[n]):.2f} s, best {min(times[n]):.2f} s, {os.path.getsize(n + '.opus')} bytes, "
                   f"{level(n + '.opus', wav)} dB from the source, {level(n + '.opus', 'rarewares.opus')} dB from RareWares", flush=True)
+# again
