@@ -14,10 +14,10 @@ TOOLS = {
     "x264": dict(repo="Patman86/x264-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x264"]),
     "x265": dict(repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", image="ubuntu:24.04", every=0, files=["x265"]),
     "svtav1": dict(repo="5fish/SVT-AV1", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=7, files=["SvtAv1EncApp"]),
-    # `tags`: its versions are tags, few of them with a release on GitHub
-    "opusenc": dict(tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=0, files=["opusenc"]),
+    # `title`: of its releases; `tags`: its versions are tags, few of them with a release on GitHub
+    "opusenc": dict(title="opusenc {} (Linux)", tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=0, files=["opusenc"]),
     # the one for Windows is a tool of its own here: when one of the two fails, the other does not wait
-    "winopusenc": dict(windows=True, tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc.exe"]),
+    "winopusenc": dict(title="opusenc {} (Windows)", windows=True, tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc.exe"]),
     # a library uses the system's C++ runtime, so it is built on the oldest one
     "avisynth": dict(repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:22.04", every=0, files=["libavisynth.so"]),
 }
@@ -258,7 +258,7 @@ def publish(tool, version, tag, asset, source, commit):
     # what an interrupted run left; nothing to delete is the usual case
     subprocess.run(["gh", "release", "delete", name, "--yes", "--cleanup-tag"], stderr=subprocess.DEVNULL)
     # gh keeps it a draft until every file is there
-    run("gh", "release", "create", name, asset, source, "--title", f"{tool} {version}", "--notes", notes, tries=3)
+    run("gh", "release", "create", name, asset, source, "--title", TOOLS[tool].get("title", tool + " {}").format(version), "--notes", notes, tries=3)
     there = {a["name"]: a.get("digest") for a in api(f"repos/{{owner}}/{{repo}}/releases/tags/{name.replace('+', '%2B')}")["assets"]}
     if there.get(asset.name) != f"sha256:{sha}":
         run("gh", "release", "delete", name, "--yes", "--cleanup-tag")
