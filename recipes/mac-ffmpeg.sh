@@ -63,6 +63,8 @@ mes libass -Dcoretext=enabled -Dfontconfig=disabled -Dlibunibreak=disabled -Dtes
 mes dav1d -Denable_tools=false -Denable_tests=false -Denable_examples=false
 (cd zimg && LIBTOOLIZE=glibtoolize ./autogen.sh && ./configure --prefix="$deps" --enable-static --disable-shared STL_LIBS=-lc++ \
     && make -j"$jobs" install)
+# its version comes from the newest tag, which was not fetched
+git -C AviSynthPlus tag v3.7.6
 cmake -S AviSynthPlus -B avisynth-build -G Ninja -DHEADERS_ONLY=ON -DCMAKE_INSTALL_PREFIX="$deps"
 cmake --build avisynth-build --target VersionGen
 cmake --install avisynth-build
