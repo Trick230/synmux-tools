@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Builds the newest release of each tool, tests it and publishes it. Runs every day by itself: on Linux for the Linux
-ones, on Windows for those with `windows`.
+ones, on Windows and on the Mac for those whose `system` says so.
 
 A build that fails never replaces anything: the last good one stays published. It is tried again the next two days,
 then once a week (a project that releases daily: once a week from the start), and after two weeks without success an issue says so (closed again when a build succeeds).
 """
-import collections, datetime, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tarfile, tempfile, time, zipfile
+import collections, datetime, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys, tarfile, tempfile, time, zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 STATE = HERE / "state.json"
@@ -17,13 +17,20 @@ TOOLS = {
     # `title`: of its releases; `tags`: its versions are tags, few of them with a release on GitHub
     "opusenc": dict(title="opusenc {} (Linux)", tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:24.04", every=0, files=["opusenc"]),
     # the one for Windows is a tool of its own here: when one of the two fails, the other does not wait
-    "winopusenc": dict(title="opusenc {} (Windows)", windows=True, tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc.exe"]),
+    "winopusenc": dict(title="opusenc {} (Windows)", system="windows", tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc.exe"]),
     # a library uses the system's C++ runtime, so it is built on the oldest one
     "avisynth": dict(repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:22.04", every=0, files=["libavisynth.so"]),
+    # the Mac's (arm64); FFmpeg first: the tests of the others use it
+    "mac-ffmpeg": dict(title="FFmpeg {} (macOS)", system="mac", tags=True, repo="FFmpeg/FFmpeg", tag=r"n(\d+(?:\.\d+)+)", every=0, files=["ffmpeg"]),
+    "mac-x264": dict(title="x264 {} (macOS)", system="mac", repo="Patman86/x264-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", every=0, files=["x264"]),
+    "mac-x265": dict(title="x265 {} (macOS)", system="mac", repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", every=0, files=["x265"]),
+    "mac-opusenc": dict(title="opusenc {} (macOS)", system="mac", tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc"]),
+    "mac-avisynth": dict(title="AviSynth+ {} (macOS)", system="mac", repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["libavisynth.dylib"]),
 }
 TEST_IMAGE = "ubuntu:22.04"
 FFMPEG = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-"
-WINDOWS = sys.platform == "win32"
+SYSTEM = {"win32": "windows", "darwin": "mac"}.get(sys.platform, "linux")
+WINDOWS = SYSTEM == "windows"
 DAY = 86400
 KEEP_DAYS = 7
 
@@ -65,12 +72,15 @@ def limited(args, env, timeout):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         log = pathlib.Path(folder) / "log"
         with open(log, "wb") as out:
-            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env)
+            # a session of its own (not on Windows): what it starts can be stopped with it
+            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         try:
             code, more = p.wait(timeout), ""
         except subprocess.TimeoutExpired:
             if WINDOWS:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.killpg(p.pid, signal.SIGKILL)
             p.kill()
             code, more = p.wait(), f"\nstopped after {timeout} s"
         return code or bool(more), log.read_text(errors="replace") + more
@@ -78,6 +88,16 @@ def limited(args, env, timeout):
 
 def api(path):
     return json.loads(run("gh", "api", path, tries=4))
+
+
+def tools(system):
+    """The tools built on a system, in their order."""
+    return [t for t in TOOLS if TOOLS[t].get("system", "linux") == system]
+
+
+def prefix(tool):
+    """What the tags of a tool's project start with."""
+    return TOOLS[tool]["tag"].split("(")[0]
 
 
 def number(version):
@@ -93,7 +113,7 @@ def upstream(tool):
     spec = TOOLS[tool]
     if not spec.get("tags"):
         return api(f"repos/{spec['repo']}/releases?per_page=100")
-    names = [r["ref"].removeprefix("refs/tags/") for r in api(f"repos/{spec['repo']}/git/matching-refs/tags/v")]
+    names = [r["ref"].removeprefix("refs/tags/") for r in api(f"repos/{spec['repo']}/git/matching-refs/tags/{prefix(tool)}")]
     return [dict(tag_name=n, draft=False, prerelease=False, published_at="2000-01-01T00:00:00Z") for n in names if re.fullmatch(spec["tag"], n)]
 
 
@@ -148,7 +168,7 @@ def withdrawn(tool, version, published):
     for v, _ in published:
         if number(v) <= number(version):
             break
-        tag = ("" if tool in ("x264", "x265") else "v") + v
+        tag = prefix(tool) + v
         done = subprocess.run(["gh", "api", f"repos/{TOOLS[tool]['repo']}/{'git/ref' if TOOLS[tool].get('tags') else 'releases'}/tags/{tag.replace('+', '%2B')}"], text=True, capture_output=True)
         # only a clear answer counts, not a failure of the network
         if done.returncode and "HTTP 404" in done.stderr:
@@ -176,26 +196,37 @@ def build(tool, version, tag, work):
     tree = work / "source"
     shutil.copytree(src, tree / tool, symlinks=True, ignore=lambda folder, names: [".git"] if folder == str(src) else [])
     shutil.copytree(HERE / "recipes", tree / "recipes")
-    if tool == "x264":
+    # the same project on another system
+    base = tool.removeprefix("mac-").removeprefix("win")
+    if base == "x264":
         # it counts the commits of the history, which is not here
         point = version.rsplit(".", 1)[1]
         (src / "version.sh").write_text(f"""#!/bin/sh
 echo '#define X264_VERSION " r{point}"'
 echo '#define X264_POINTVER "{version}"'
 """)
-    if tool in ("opusenc", "winopusenc"):
+    if base == "opusenc":
         # its files are read-only on Windows
         shutil.move(src / ".git", work / "git")
         (src / "package_version").write_text(f'PACKAGE_VERSION="{version}"\n', newline="\n")
-    if tool == "x265":
+    if base == "x265":
         # its own way to tell the version looks for the history, which is not here
         shutil.rmtree(src / ".git")
         (src / "x265Version.txt").write_text(f"repositorychangeset: {commit}\nreleasetagdistance: 0\nreleasetag: {version}\n")
-    if WINDOWS:
+    if SYSTEM != "linux":
         # by its path: the bash of Windows itself is another one
         bash, paths = shutil.which("bash"), dict(SRC=src.as_posix(), OUT=out.as_posix(), WORK=(work / "w").as_posix())
         logged(f"Build {tool} {version}", bash, (HERE / "recipes" / f"{tool}.sh").as_posix(), env=os.environ | paths, timeout=5400)
-        logged(f"Test {tool} {version}", bash, (HERE / "recipes/test.sh").as_posix(), tool, version, env=os.environ | paths | dict(FFMPEG=(ffmpeg() / "ffmpeg.exe").as_posix()), timeout=900)
+        # the Mac's FFmpeg is tested with itself
+        ff = out / "ffmpeg" if tool == "mac-ffmpeg" else ffmpeg() / ("ffmpeg.exe" if WINDOWS else "ffmpeg")
+        logged(f"Test {tool} {version}", bash, (HERE / "recipes/test.sh").as_posix(), tool, version, env=os.environ | paths | dict(FFMPEG=ff.as_posix()), timeout=900)
+        if tool == "mac-ffmpeg":
+            # the tests of the tools after it use this one
+            folder = ffmpeg_folder()
+            folder.mkdir(exist_ok=True)
+            # a new file: macOS stops a program whose signed file was written over
+            (folder / "ffmpeg").unlink(missing_ok=True)
+            shutil.copy(ff, folder / "ffmpeg")
         return pack(tool, version, src, out, tree, work) + (commit,)
     docker = ["docker", "run", "--rm", "--init", "-v", f"{HERE}/recipes:/recipes:ro", *os.environ.get("DOCKER_EXTRA", "").split()]
     logged(f"Build {tool} {version}", "timeout", "-k", "60", "5400", *docker, "-v", f"{src}:/src:ro", "-v", f"{out}:/out", spec["image"],
@@ -228,15 +259,41 @@ def pack(tool, version, src, out, tree, work):
         with tarfile.open(source, "w:xz") as t:
             t.add(tree, ".")
         return asset, source
-    asset = work / f"{tool}-{version}-linux-x64.tar.xz"
-    env = os.environ | {"XZ_OPT": "-T0"}
-    run("tar", "-cJf", source, "--owner=0", "--group=0", "-C", tree, ".", env=env)
-    run("tar", "-cJf", asset, "--owner=0", "--group=0", "-C", out, *spec["files"], *more, "-C", src, *licences, env=env)
+    mac = SYSTEM == "mac"
+    asset = work / f"{tool}-{version}-{'macos-arm64' if mac else 'linux-x64'}.tar.xz"
+    # the tar of the Mac has other options, and would add `._` files
+    env = os.environ | ({"COPYFILE_DISABLE": "1"} if mac else {"XZ_OPT": "-T0"})
+    owner = ["--uid", "0", "--gid", "0"] if mac else ["--owner=0", "--group=0"]
+    run("tar", "-cJf", source, *owner, "-C", tree, ".", env=env)
+    run("tar", "-cJf", asset, *owner, "-C", out, *spec["files"], *more, "-C", src, *licences, env=env)
     return asset, source
 
 
+def ffmpeg_folder():
+    return pathlib.Path(tempfile.gettempdir()) / "synmux-tools-ffmpeg"
+
+
+def mac_ffmpeg(folder):
+    """The folder of the Mac's FFmpeg: the one built in this run, else the newest published here, else the one on PATH."""
+    if (folder / "ffmpeg").is_file():
+        return folder
+    published = ours("mac-ffmpeg", api("repos/{owner}/{repo}/releases?per_page=100"))
+    if published:
+        name = f"mac-ffmpeg-{published[0][0]}"
+        folder.mkdir(exist_ok=True)
+        run("gh", "release", "download", name, "--pattern", "*-macos-arm64.tar.xz", "--dir", folder, "--clobber", tries=3)
+        run("tar", "-xJf", folder / f"{name}-macos-arm64.tar.xz", "-C", folder, "ffmpeg")
+        return folder
+    there = shutil.which("ffmpeg")
+    if not there:
+        raise RuntimeError("there is no FFmpeg to test with")
+    return pathlib.Path(there).parent
+
+
 def ffmpeg():
-    folder = pathlib.Path(tempfile.gettempdir()) / "synmux-tools-ffmpeg"
+    folder = ffmpeg_folder()
+    if SYSTEM == "mac":
+        return mac_ffmpeg(folder)
     if WINDOWS and not (folder / "ffmpeg.exe").is_file():
         folder.mkdir(exist_ok=True)
         run("curl", "-fsSL", "--retry", "5", "-o", folder / "ffmpeg.zip", FFMPEG + "win64-gpl.zip", tries=3)
@@ -340,13 +397,43 @@ def update(tool, mine, now):
             print(f"::warning::{tool} {v} was not deleted: {ascii(str(e))}", flush=True)
 
 
+def attempt(names):
+    """--try: builds and tests the newest version of each tool and leaves the archives in ./dist. Nothing is published,
+    saved or deleted."""
+    here, dist = tools(SYSTEM), pathlib.Path("dist")
+    unknown = [n for n in names if n not in here]
+    if unknown:
+        print(f"not built on this system: {' '.join(unknown)}", flush=True)
+        return 1
+    code = 0
+    for tool in [t for t in here if not names or t in names]:
+        try:
+            version, tag = newest(tool, upstream(tool))
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
+                asset, source, _ = build(tool, version, tag, pathlib.Path(work))
+                dist.mkdir(exist_ok=True)
+                for f in (asset, source):
+                    shutil.copy(f, dist)
+            print(f"{tool}: {version} built and tested", flush=True)
+        except Exception as e:
+            print(f"::warning::{tool}: {ascii(str(e))}", flush=True)
+            code = 1
+    return code
+
+
 def main():
+    if sys.argv[1:2] == ["--try"]:
+        return attempt(sys.argv[2:])
+    # a slip in the arguments must not publish, and nothing of the Mac's is published yet
+    if sys.argv[1:] or SYSTEM == "mac":
+        print("usage: update.py --try [tool...]", flush=True)
+        return 1
     now = time.time()
     state = json.loads(STATE.read_text()) if STATE.is_file() else {}
     # GitHub stops the schedule of a repository where nothing happens for 60 days: this makes a commit
     if now - state.get("seen", 0) >= 30 * DAY:
         state["seen"] = int(now)
-    for tool in [t for t in TOOLS if TOOLS[t].get("windows", False) == WINDOWS]:
+    for tool in tools(SYSTEM):
         mine = state.setdefault(tool, {})
         update(tool, mine, now)
         try:

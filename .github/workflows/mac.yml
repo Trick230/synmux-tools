@@ -1,0 +1,40 @@
+# The Mac's builds, started by hand only: nothing is published. What passes its tests is kept with the run.
+name: Mac
+on:
+  workflow_dispatch:
+    inputs:
+      tools:
+        description: "Tools to build, as mac-ffmpeg mac-x264 (empty: all); mac-avisynth needs mac-ffmpeg with it"
+        default: ""
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      TOOLS: ${{ inputs.tools }}
+    steps:
+      - shell: bash
+        run: |
+          gh auth setup-git
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" tools
+          cd tools
+          git checkout -q "$GITHUB_SHA"
+          python3 tests.py
+          need=
+          for p in meson:meson ninja:ninja cmake:cmake nasm:nasm pkg-config:pkgconf autoconf:autoconf automake:automake glibtoolize:libtool ffmpeg:ffmpeg; do
+            command -v "${p%:*}" > /dev/null || need="$need ${p#*:}"
+          done
+          [ -z "$need" ] || brew install $need
+          # the names are words, never file patterns
+          set -f
+          python3 update.py --try $TOOLS
+      # also what passed when others failed
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: tools/dist/

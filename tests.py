@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """The decisions of update.py, without network."""
+import os
+import pathlib
 import shutil
+import tempfile
 import time
 import unittest
 import unittest.mock
@@ -82,6 +85,68 @@ class Tests(unittest.TestCase):
         self.assertEqual(old(at(0, 1, 2), NOW), [])
         self.assertEqual(old(at(0, 1, 20, 30), NOW), [])
         self.assertEqual(old(at(0, 8, 20, 30, 40), NOW), ["6", "5"])
+
+    def test_each_system_builds_its_own(self):
+        self.assertEqual(update.tools("linux"), ["x264", "x265", "svtav1", "opusenc", "avisynth"])
+        self.assertEqual(update.tools("windows"), ["winopusenc"])
+        self.assertEqual(update.tools("mac"), ["mac-ffmpeg", "mac-x264", "mac-x265", "mac-opusenc", "mac-avisynth"])
+
+    def test_the_mac_releases_are_apart(self):
+        here = [release("x264-1.2"), release("mac-x264-1.3")]
+        self.assertEqual([[v for v, _ in ours(t, here)] for t in ("x264", "mac-x264")], [["1.2"], ["1.3"]])
+
+    def test_the_tags_of_ffmpeg(self):
+        keep, asked = update.api, []
+        try:
+            update.api = lambda path: asked.append(path) or [dict(ref="refs/tags/" + t) for t in ("n9.0.3", "n9.1", "n9.2-dev", "n10-dev")]
+            self.assertEqual(newest("mac-ffmpeg", update.upstream("mac-ffmpeg")), ("9.1", "n9.1"))
+            self.assertTrue(asked[0].endswith("/tags/n"))
+        finally:
+            update.api = keep
+
+    def test_the_tag_of_a_withdrawn_version(self):
+        for tool, tag in (("mac-ffmpeg", "n9.1"), ("mac-x264", "9.1"), ("x265", "9.1"), ("mac-opusenc", "v9.1")):
+            with unittest.mock.patch.object(update.subprocess, "run") as run:
+                run.return_value.returncode, run.return_value.stderr = 1, "HTTP 404"
+                self.assertEqual(update.withdrawn(tool, "9.0", [("9.1", NOW)]), ["9.1"])
+                self.assertTrue(run.call_args[0][0][2].endswith("/tags/" + tag), tool)
+
+    def test_trying_goes_on_after_a_failure_and_publishes_nothing(self):
+        tried = []
+        def build(tool, version, tag, work):
+            tried.append(tool)
+            if tool == "mac-x264":
+                raise RuntimeError("no compiler")
+            files = work / f"{tool}-asset", work / f"{tool}-source"
+            for f in files:
+                f.write_text(tool)
+            return files + ("abc",)
+        def forbidden(*a, **k):
+            self.fail("--try must not publish, save or delete")
+        before = os.getcwd()
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.multiple(update, SYSTEM="mac", build=build, publish=forbidden,
+                save=forbidden, delete=forbidden, issue=forbidden, upstream=lambda tool: [], newest=lambda *a: ("1.0", "1.0")):
+            os.chdir(folder)
+            try:
+                self.assertEqual(update.attempt([]), 1)
+                self.assertEqual(tried, update.tools("mac"))
+                made = sorted(f.name for f in pathlib.Path("dist").iterdir())
+                self.assertEqual(len(made), 8)
+                self.assertNotIn("mac-x264-asset", made)
+                self.assertEqual(update.attempt(["mac-x265"]), 0)
+                self.assertEqual(tried[-1], "mac-x265")
+                self.assertEqual(update.attempt(["x264"]), 1)
+                self.assertEqual(len(tried), 6)
+            finally:
+                os.chdir(before)
+
+    def test_a_slip_in_the_arguments_runs_nothing(self):
+        def forbidden(*a, **k):
+            self.fail("nothing may run")
+        for system, arguments in (("linux", ["mac-x264", "--try"]), ("linux", ["--tyr"]), ("mac", [])):
+            with unittest.mock.patch.multiple(update, SYSTEM=system, api=forbidden, run=forbidden, attempt=forbidden, update=forbidden, save=forbidden), \
+                    unittest.mock.patch.object(update.sys, "argv", ["update.py"] + arguments):
+                self.assertEqual(update.main(), 1)
 
     def test_a_whole_run(self):
         """Failures are counted, the issue opens once, and a later run that finds the version published clears them."""
