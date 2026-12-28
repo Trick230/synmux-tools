@@ -95,17 +95,26 @@ class Tests(unittest.TestCase):
         here = [release("x264-1.2"), release("mac-x264-1.3")]
         self.assertEqual([[v for v, _ in ours(t, here)] for t in ("x264", "mac-x264")], [["1.2"], ["1.3"]])
 
-    def test_the_tags_of_ffmpeg(self):
-        keep, asked = update.api, []
-        try:
-            update.api = lambda path: asked.append(path) or [dict(ref="refs/tags/" + t) for t in ("n9.0.3", "n9.1", "n9.2-dev", "n10-dev")]
-            self.assertEqual(newest("mac-ffmpeg", update.upstream("mac-ffmpeg")), ("9.1", "n9.1"))
-            self.assertTrue(asked[0].endswith("/tags/n"))
-        finally:
-            update.api = keep
+    def test_the_builds_of_ffmpeg(self):
+        def builds(day, *names):
+            return release(f"autobuild-2026-12-{day}-12-42", published_at=f"2026-12-{day}T12:44:39Z", assets=[dict(name=f"ffmpeg-{n}.tar.xz") for n in names])
+        latest = release("latest", published_at="2026-12-28T00:00:00Z", assets=[dict(name="ffmpeg-master-latest-linux64-gpl.tar.xz")])
+        good = [builds(27, "n9.1-5-gaa9f7a5289-linux64-gpl-9.1", "N-130976-g4bb3912254-linux64-gpl-shared", "N-130976-g4bb3912254-linux64-gpl"),
+                builds(26, "N-130956-g65a7c554fe-linux64-gpl")]
+        with unittest.mock.patch.object(update, "api", lambda path: [latest] + good):
+            self.assertEqual(newest("mac-ffmpeg", update.upstream("mac-ffmpeg")), ("130976", "N-130976-g4bb3912254"))
+        # a last one without the file wanted must show
+        with unittest.mock.patch.object(update, "api", lambda path: [latest, builds(28, "N-131000-gabc-linuxarm64-gpl")] + good):
+            self.assertRaises(RuntimeError, newest, "mac-ffmpeg", update.upstream("mac-ffmpeg"))
+
+    def test_ffmpeg_is_built_once_a_week(self):
+        self.assertFalse(due("mac-ffmpeg", "130976", [("130956", NOW - 6 * DAY)], None, NOW))
+        self.assertTrue(due("mac-ffmpeg", "130976", [("130956", NOW - 7 * DAY)], None, NOW))
+        self.assertEqual(update.withdrawn("mac-ffmpeg", "130956", [("130976", NOW)]), [])
+        self.assertIsNone(update.before("mac-ffmpeg", "130976", [release("N-130956-g65a7c554fe")]))
 
     def test_the_tag_of_a_withdrawn_version(self):
-        for tool, tag in (("mac-ffmpeg", "n9.1"), ("mac-x264", "9.1"), ("x265", "9.1"), ("mac-opusenc", "v9.1")):
+        for tool, tag in (("mac-x264", "9.1"), ("x265", "9.1"), ("mac-opusenc", "v9.1")):
             with unittest.mock.patch.object(update.subprocess, "run") as run:
                 run.return_value.returncode, run.return_value.stderr = 1, "HTTP 404"
                 self.assertEqual(update.withdrawn(tool, "9.0", [("9.1", NOW)]), ["9.1"])

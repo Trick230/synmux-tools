@@ -20,8 +20,9 @@ TOOLS = {
     "winopusenc": dict(title="opusenc {} (Windows)", system="windows", tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc.exe"]),
     # a library uses the system's C++ runtime, so it is built on the oldest one
     "avisynth": dict(repo="AviSynth/AviSynthPlus", tag=r"v(\d+(?:\.\d+)+)", image="ubuntu:22.04", every=0, files=["libavisynth.so"]),
-    # the Mac's (arm64); FFmpeg first: the tests of the others use it
-    "mac-ffmpeg": dict(title="FFmpeg {} (macOS)", system="mac", tags=True, repo="FFmpeg/FFmpeg", tag=r"n(\d+(?:\.\d+)+)", every=0, files=["ffmpeg"]),
+    # the Mac's (arm64); FFmpeg first: the tests of the others use it. `builds`: the commits and versions are those of
+    # another project's builds, which Synmux uses on the other systems, so that all have the same FFmpeg
+    "mac-ffmpeg": dict(title="FFmpeg {} (macOS)", system="mac", builds="FFmpeg-Builds/FFmpeg-Builds", repo="FFmpeg/FFmpeg", tag=r"N-(\d+)-g[0-9a-f]+", every=7, files=["ffmpeg"]),
     "mac-x264": dict(title="x264 {} (macOS)", system="mac", repo="Patman86/x264-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", every=0, files=["x264"]),
     "mac-x265": dict(title="x265 {} (macOS)", system="mac", repo="Patman86/x265-Mod-by-Patman", tag=r"(\d+(?:[.+]\d+)+)", every=0, files=["x265"]),
     "mac-opusenc": dict(title="opusenc {} (macOS)", system="mac", tags=True, repo="xiph/opus", tag=r"v(\d+(?:\.\d+)+)", every=0, files=["opusenc"]),
@@ -104,6 +105,12 @@ def number(version):
     return [int(p) for p in re.split(r"[.+]", version)]
 
 
+def series(version):
+    """What a version shares with those that come after it; a number alone is always of the same series."""
+    n = number(version)
+    return n[:2] if len(n) > 1 else []
+
+
 def when(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 
@@ -111,6 +118,16 @@ def when(text):
 def upstream(tool):
     """The releases of a tool's project, or its tags in the same form. Among tags, those of another form are no versions."""
     spec = TOOLS[tool]
+    if "builds" in spec:
+        found = []
+        for r in api(f"repos/{spec['builds']}/releases?per_page=100"):
+            # always the newest build, under names without the version
+            if r["tag_name"] == "latest":
+                continue
+            names = [m[1] for a in r["assets"] if (m := re.fullmatch(rf"ffmpeg-({spec['tag']})-linux64-gpl\.tar\.xz", a["name"]))]
+            # without one it keeps its own name, which `newest` refuses if it is the last
+            found.append(r | dict(tag_name=names[0] if names else r["tag_name"]))
+        return found
     if not spec.get("tags"):
         return api(f"repos/{spec['repo']}/releases?per_page=100")
     names = [r["ref"].removeprefix("refs/tags/") for r in api(f"repos/{spec['repo']}/git/matching-refs/tags/{prefix(tool)}")]
@@ -120,19 +137,20 @@ def upstream(tool):
 def newest(tool, releases):
     """The greatest version among a project's releases, as (version, tag)."""
     usable = [r for r in releases if not r["draft"] and not r["prerelease"]]
+    theirs = TOOLS[tool].get("builds", TOOLS[tool]["repo"])
     if not usable:
-        raise RuntimeError(f"no usable release in {TOOLS[tool]['repo']}")
+        raise RuntimeError(f"no usable release in {theirs}")
     # names of another form must show: with the old ones still there, updates would stop in silence
     last = max(usable, key=lambda r: when(r["published_at"]))["tag_name"]
     if not re.fullmatch(TOOLS[tool]["tag"], last):
-        raise RuntimeError(f"the last release of {TOOLS[tool]['repo']} has a name of another form: {ascii(last)}")
+        raise RuntimeError(f"the last release of {theirs} has a name of another form: {ascii(last)}")
     found = [(number(m[1]), m[1], m[0]) for r in usable if (m := re.fullmatch(TOOLS[tool]["tag"], r["tag_name"]))]
     return max(found)[1:]
 
 
 def before(tool, version, releases):
     """The greatest version of the series before `version`'s, as (version, tag), or None."""
-    earlier = [r for r in releases if (m := re.fullmatch(TOOLS[tool]["tag"], r["tag_name"])) and number(m[1])[:2] < number(version)[:2]]
+    earlier = [r for r in releases if (m := re.fullmatch(TOOLS[tool]["tag"], r["tag_name"])) and series(m[1]) < series(version)]
     try:
         return newest(tool, earlier)
     except RuntimeError:
@@ -151,7 +169,7 @@ def due(tool, version, published, failed, now, daily=True):
     if published and number(version) <= number(published[0][0]):
         return False
     # a new series does not wait for the one before it, which may be here only because the new one failed
-    same = published and number(version)[:2] == number(published[0][0])[:2]
+    same = published and series(version) == series(published[0][0])
     # an hour less, twice: the daily run does not start at the same second
     if same and now - published[0][1] < TOOLS[tool]["every"] * DAY - 7200:
         return False
@@ -164,6 +182,9 @@ def due(tool, version, published, failed, now, daily=True):
 
 def withdrawn(tool, version, published):
     """The versions published here, above the project's newest, whose release the project took back."""
+    if "builds" in TOOLS[tool]:
+        # its versions are commits, which stay
+        return []
     gone = []
     for v, _ in published:
         if number(v) <= number(version):
@@ -191,7 +212,14 @@ def build(tool, version, tag, work):
     spec = TOOLS[tool]
     src, out = work / "src", work / "out"
     out.mkdir()
-    run("git", "-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "-b", tag, f"https://github.com/{spec['repo']}", src, tries=4)
+    url = f"https://github.com/{spec['repo']}"
+    if "builds" in spec:
+        # a commit between two releases: it can be fetched by its whole name only
+        run("git", "init", "-q", src)
+        run("git", "-C", src, "fetch", "-q", "--depth", "1", url, api(f"repos/{spec['repo']}/commits/{tag.rsplit('-g', 1)[1]}")["sha"], tries=4)
+        run("git", "-C", src, "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD")
+    else:
+        run("git", "-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "-b", tag, url, src, tries=4)
     commit = run("git", "-C", src, "rev-parse", "HEAD").strip()
     tree = work / "source"
     shutil.copytree(src, tree / tool, symlinks=True, ignore=lambda folder, names: [".git"] if folder == str(src) else [])
@@ -205,6 +233,9 @@ def build(tool, version, tag, work):
 echo '#define X264_VERSION " r{point}"'
 echo '#define X264_POINTVER "{version}"'
 """)
+    if base == "ffmpeg":
+        # it counts the commits too
+        (src / "FF_VERSION").write_text(tag + "\n")
     if base == "opusenc":
         # its files are read-only on Windows
         shutil.move(src / ".git", work / "git")
@@ -310,7 +341,7 @@ def ffmpeg():
 def publish(tool, version, tag, asset, source, commit):
     name, repo = f"{tool}-{version}", TOOLS[tool]["repo"]
     sha = hashlib.sha256(asset.read_bytes()).hexdigest()
-    notes = (f"Built from [{repo}](https://github.com/{repo}/tree/{tag}), commit `{commit}`, "
+    notes = (f"Built from [{repo}](https://github.com/{repo}/tree/{commit if 'builds' in TOOLS[tool] else tag}), commit `{commit}`, "
              f"with `recipes/{tool}.sh`. The source used is attached.\n\nSHA-256 of the program's archive: `{sha}`")
     # what an interrupted run left; nothing to delete is the usual case
     subprocess.run(["gh", "release", "delete", name, "--yes", "--cleanup-tag"], stderr=subprocess.DEVNULL)

@@ -49,7 +49,7 @@ case $name in
 ffmpeg)
     ff="$out/ffmpeg"
     v=$("$ff" -version)
-    case $v in "ffmpeg version n$version "*) ;; *) fail "it does not say version n$version: $v" ;; esac
+    case $v in "ffmpeg version N-$version-g"*) ;; *) fail "it does not say version N-$version: $v" ;; esac
     has filter Filter bwdif crop scale setpts setparams format settb scdet metadata cropdetect aresample aformat select \
         split showinfo testsrc2 anullsrc zscale tonemap libvmaf subtitles ass overlay movie pad astats psnr
     has encoder Encoder ffv1 rawvideo pcm_f32le flac srt ass mov_text libx264 libx265 h264_videotoolbox hevc_videotoolbox
